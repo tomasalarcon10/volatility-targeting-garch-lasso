@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Volatility targeting lab: GARCH vs Lasso</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.2/plotly.min.js"></script>
+<style>
+:root{--ink:#1F2430;--muted:#5B6475;--grid:#E3E7EE;--teal:#00798C;--orange:#D9822B;--red:#B3412E;--bg:#F7F8FA}
+*{box-sizing:border-box}body{margin:0;font-family:Calibri,"Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg)}
+header{padding:22px 32px 8px}h1{margin:0;font-size:26px}header p{margin:6px 0 0;color:var(--muted);max-width:1150px;line-height:1.4}
+.wrap{display:grid;grid-template-columns:300px 1fr;gap:18px;padding:12px 32px 32px}
+.card{background:#fff;border:1px solid var(--grid);border-radius:10px;padding:16px}
+label{display:block;font-size:14px;margin:10px 0 2px}input[type=range]{width:100%;accent-color:#00798C}select{width:100%;padding:6px;font-size:15px}.v{float:right;color:var(--teal);font-weight:bold}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:7px 8px;border-bottom:1px solid var(--grid);text-align:right}th:first-child,td:first-child{text-align:left}
+.note{color:var(--muted);font-size:12.5px;line-height:1.4}
+</style>
+</head>
+<body>
+<header><h1>Volatility targeting on the S&amp;P 500: size the position by the forecast</h1>
+<p>Each day the weight in SPY is target volatility ÷ forecast volatility (capped); the rest sits in T-bills. Forecasts are out of sample (2015 to 2026), from GARCH(1,1), HAR, Ridge, Lasso or a naive 22-day average. Costs are charged on every change in weight.</p></header>
+<div class="wrap">
+<div class="card">
+<label>Volatility forecast <select id="model"></select></label>
+<label>Target volatility (annual) <span class="v" id="v_t"></span><input type="range" id="t" min="0.05" max="0.30" step="0.01"></label>
+<label>Maximum weight (leverage cap) <span class="v" id="v_cap"></span><input type="range" id="cap" min="0.5" max="3" step="0.1"></label>
+<label>Cost per unit of weight traded (bps) <span class="v" id="v_cost"></span><input type="range" id="cost" min="0" max="20" step="0.5"></label>
+<label>Rebalance only if the weight moves more than <span class="v" id="v_band"></span><input type="range" id="band" min="0" max="0.5" step="0.01"></label>
+<p class="note">A weight above 1 borrows at the T-bill rate. The band cuts turnover: the weight is left alone until the target drifts away by more than the band.</p>
+</div>
+<div>
+<div class="card"><table id="tbl"></table></div>
+<div class="card" style="margin-top:14px"><div id="eq" style="height:330px"></div></div>
+<div class="card" style="margin-top:14px"><div id="w" style="height:250px"></div></div>
+</div></div>
+<script>
+/*VT*/
+/*DATA*/
+const C = {ink:"#1F2430", muted:"#5B6475", grid:"#E3E7EE", teal:"#00798C", orange:"#D9822B", red:"#B3412E", light:"#7FB8C2"};
+const S = {...DATA.defaults};
+const sel = document.getElementById("model");
+Object.keys(DATA.fc).forEach(k => sel.add(new Option(DATA.names[k], k))); sel.value = S.model; sel.onchange = () => { S.model = sel.value; draw(); };
+for (const k of ["t", "cap", "cost", "band"]) { const el = document.getElementById(k); el.value = S[k]; el.oninput = () => { S[k] = +el.value; draw(); }; }
+const rf1 = DATA.rf.slice(1), bh = VT.perf(DATA.spy.slice(1), rf1), d1 = DATA.dates.slice(1);
+const pct = (v, d = 1) => (100 * v).toFixed(d) + "%";
+function lay(title, y, extra) { return Object.assign({title: {text: title, font: {size: 15}, x: 0.01, xanchor: "left"}, font: {family: "Calibri, Arial", color: C.ink}, margin: {l: 55, r: 15, t: 40, b: 35},
+  paper_bgcolor: "#fff", plot_bgcolor: "#fff", xaxis: {gridcolor: C.grid}, yaxis: Object.assign({gridcolor: C.grid}, y), legend: {orientation: "h", y: 1.13, x: 1, xanchor: "right"}}, extra || {}); }
+function draw() {
+  document.getElementById("v_t").textContent = pct(S.t, 0); document.getElementById("v_cap").textContent = S.cap.toFixed(1) + "×";
+  document.getElementById("v_cost").textContent = S.cost; document.getElementById("v_band").textContent = S.band.toFixed(2);
+  const w = VT.weights(DATA.fc[S.model], S.t, S.cap, S.band), r = VT.backtest(w, DATA.spy, DATA.rf, S.cost), p = VT.perf(r, rf1);
+  let to = 0; for (let i = 1; i < w.length; i++) to += Math.abs(w[i] - w[i - 1]); to /= (r.length / 252);
+  const row = (lab, a, b) => `<tr><td>${lab}</td><td>${a}</td><td>${b}</td></tr>`;
+  document.getElementById("tbl").innerHTML = `<tr><th></th><th>Volatility target (${DATA.names[S.model]})</th><th>Buy and hold SPY</th></tr>` +
+    row("Annual return (CAGR)", pct(p.cagr), pct(bh.cagr)) + row("Annual volatility", pct(p.vol), pct(bh.vol)) + row("Sharpe ratio", p.sharpe.toFixed(2), bh.sharpe.toFixed(2)) +
+    row("Maximum drawdown", pct(p.max_dd), pct(bh.max_dd)) + row("Worst day", pct(p.worst_day), pct(bh.worst_day)) + row("Worst 5 days", pct(p.worst_5d), pct(bh.worst_5d)) +
+    row("Average of the worst 1% of days", pct(p.cvar_1, 2), pct(bh.cvar_1, 2)) + row("Turnover (weight traded per year)", to.toFixed(1), "0");
+  Plotly.react("eq", [{x: d1, y: bh.curve, name: "Buy and hold SPY", line: {color: C.light, width: 1.6}}, {x: d1, y: p.curve, name: "Volatility target", line: {color: C.teal, width: 2.2}}],
+    lay("Growth of $1 (log scale)", {type: "log"}), {displayModeBar: false, responsive: true});
+  const vix = DATA.fc[S.model].map(v => Math.sqrt(v * 252));
+  Plotly.react("w", [{x: DATA.dates, y: w, name: "Weight in SPY", line: {color: C.teal, width: 1.4}}, {x: DATA.dates, y: vix, name: "Forecast volatility (annual)", line: {color: C.orange, width: 1}, yaxis: "y2"}],
+    lay("Position size and the forecast that sets it", {title: "Weight"}, {yaxis2: {overlaying: "y", side: "right", tickformat: ".0%", showgrid: false, range: [0, 1]}, margin: {l: 55, r: 55, t: 40, b: 35}}), {displayModeBar: false, responsive: true});
+  window.__state = {sharpe: p.sharpe, max_dd: p.max_dd, total: p.total};
+}
+draw();
+</script>
+</body>
+</html>
